@@ -281,13 +281,22 @@ class SpeechRequest(BaseModel):
     speed: Optional[float] = None
     instructions: Optional[str] = None
     sample_rate: int = SAMPLE_RATE
+    stream: Optional[bool] = None
     # Bounded so one request cannot break the GPU scheduler every stream shares:
     # e.g. a huge top_k overflowed its int64 slot and NaN reached multinomial.
-    temperature: float = Field(0.8, ge=0.0, le=2.0, allow_inf_nan=False)
-    top_k: int = Field(25, ge=1, le=1024)   # 1024 = the codec's vocabulary
-    top_p: float = Field(0.95, gt=0.0, le=1.0, allow_inf_nan=False)
-    repetition_penalty: float = Field(1.2, ge=1.0, le=2.0, allow_inf_nan=False)
+    temperature: float = Field(0.65, ge=0.0, le=2.0, allow_inf_nan=False)
+    top_k: int = Field(20, ge=1, le=1024)   # 1024 = the codec's vocabulary
+    top_p: float = Field(0.90, gt=0.0, le=1.0, allow_inf_nan=False)
+    repetition_penalty: float = Field(1.15, ge=1.0, le=2.0, allow_inf_nan=False)
     max_chars: int = Field(256, ge=64, le=512)
+
+
+def _use_stream(req: SpeechRequest, eng: Engine) -> bool:
+    if req.stream is not None:
+        want = req.stream
+    else:
+        want = os.environ.get("VIENEU_STREAM", "1") != "0"
+    return want or not hasattr(eng.tts, "infer")
 
 
 def _speech_chunks(eng: Engine, req: SpeechRequest, rid: str, slot: _Slot) -> Iterator[np.ndarray]:
@@ -296,12 +305,22 @@ def _speech_chunks(eng: Engine, req: SpeechRequest, rid: str, slot: _Slot) -> It
     first = None
     emitted = 0
     rs = _Resampler(req.sample_rate)
+    use_stream = _use_stream(req, eng)
     try:
-        for chunk in eng.tts.infer_stream(
-            req.input, voice=req.voice or None, apply_watermark=eng.watermark,
-            temperature=req.temperature, top_k=req.top_k, top_p=req.top_p,
-            repetition_penalty=req.repetition_penalty, max_chars=req.max_chars,
-        ):
+        if use_stream:
+            source = eng.tts.infer_stream(
+                req.input, voice=req.voice or None, apply_watermark=eng.watermark,
+                temperature=req.temperature, top_k=req.top_k, top_p=req.top_p,
+                repetition_penalty=req.repetition_penalty, max_chars=req.max_chars,
+            )
+        else:
+            wav = eng.tts.infer(
+                req.input, voice=req.voice or None, apply_watermark=eng.watermark,
+                temperature=req.temperature, top_k=req.top_k, top_p=req.top_p,
+                repetition_penalty=req.repetition_penalty, max_chars=req.max_chars,
+            )
+            source = (wav,)
+        for chunk in source:
             if chunk is None or len(chunk) == 0:
                 continue
             if first is None:
@@ -317,8 +336,8 @@ def _speech_chunks(eng: Engine, req: SpeechRequest, rid: str, slot: _Slot) -> It
         slot.release()
         total = time.perf_counter() - t0
         audio_s = emitted / SAMPLE_RATE
-        log.info("%s done: ttfa=%s total=%.2fs audio=%.2fs rtf=%s active=%d", rid,
-                 f"{first*1000:.0f}ms" if first is not None else "-", total, audio_s,
+        log.info("%s done (stream=%s): ttfa=%s total=%.2fs audio=%.2fs rtf=%s active=%d", rid,
+                 use_stream, f"{first*1000:.0f}ms" if first is not None else "-", total, audio_s,
                  f"{total/audio_s:.2f}" if audio_s else "-", eng.active)
 
 

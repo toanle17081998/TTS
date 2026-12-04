@@ -30,6 +30,13 @@ $env:HOST = $BindAddress
 $env:PORT = [string]$Port
 $env:PYTHONUNBUFFERED = '1'
 $env:PYTHONIOENCODING = 'utf-8'
+if (-not $env:VIENEU_STREAM) { $env:VIENEU_STREAM = '0' }
+$srcPath = Join-Path $PSScriptRoot 'src'
+if ($env:PYTHONPATH) {
+    $env:PYTHONPATH = "$srcPath;$PSScriptRoot;$env:PYTHONPATH"
+} else {
+    $env:PYTHONPATH = "$srcPath;$PSScriptRoot"
+}
 
 $python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 if (Test-Path -LiteralPath $python) {
